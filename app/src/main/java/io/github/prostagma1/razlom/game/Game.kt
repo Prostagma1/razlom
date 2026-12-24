@@ -46,6 +46,12 @@ class Game(
     var unlocked by mutableStateOf<List<String>>(emptyList())
         internal set
 
+    /** Прогнозы риска этого забега и достижения, взятые за него, — для экрана итогов. */
+    var runRisk by mutableStateOf(RiskStats())
+        internal set
+    var runAchievements by mutableStateOf<List<Achievement>>(emptyList())
+        internal set
+
     val visited = mutableStateListOf<Int>()
     val available = mutableStateListOf<Int>()
 
@@ -79,6 +85,8 @@ class Game(
         relics.clear()
         squad.members.forEach { party += hire(it) }
         gold = 0
+        runRisk = RiskStats()
+        runAchievements = emptyList()
         map = MapGenerator.generate(rng)
         visited.clear()
         available.clear()
@@ -163,6 +171,7 @@ class Game(
 
         if (state.outcome == Outcome.DEFEAT) {
             unlocked = profile.finishRun(currentRow, won = false)
+            awardForRun(currentRow, won = false)
             screen = Screen.GAME_OVER
             saveProfile()
             clearSave()
@@ -186,6 +195,7 @@ class Game(
 
         if (node?.kind == NodeKind.BOSS) {
             unlocked = profile.finishRun(MapGenerator.DEPTH - 1, won = true)
+            awardForRun(MapGenerator.DEPTH - 1, won = true)
             screen = Screen.RUN_WON
             saveProfile()
             clearSave()
@@ -224,6 +234,79 @@ class Game(
         notice = rolled ?: reward.title
         rewards = emptyList()
         openNextChoices(currentNodeId?.let { map.nodes[it] })
+    }
+
+    // ---- прогнозы риска ------------------------------------------------
+
+    /**
+     * Засчитывает прогноз: [guess] — выбранная ступень или null, если время вышло.
+     * Очки идут и в забег, и в профиль; серия считается внутри забега.
+     */
+    fun predict(chance: Double, guess: RiskBand?, seconds: Double): Prediction {
+        val before = runRisk
+        val rankBefore = profile.rank
+        runRisk = Intuition.score(before, chance, guess, seconds)
+        val gained = runRisk.points - before.points
+        val exact = runRisk.exact > before.exact
+
+        val total = profile.risk
+        profile.risk = RiskStats(
+            asked = total.asked + 1,
+            exact = total.exact + if (exact) 1 else 0,
+            points = total.points + gained,
+            streak = runRisk.streak,
+            bestStreak = maxOf(total.bestStreak, runRisk.streak),
+            bias = total.bias + runRisk.bias - before.bias,
+        )
+
+        val find = if (exact) Intuition.find(runRisk.streak, rng) else null
+        when (find) {
+            is Find.Coins -> gold += find.amount
+            is Find.Ward -> battle?.active?.let { it.shield += find.amount }
+            null -> Unit
+        }
+
+        val opened = profile.award(
+            buildList {
+                if (exact) add(Achievement.FIRST)
+                if (exact && seconds < 3.0) add(Achievement.COOL)
+                if (runRisk.streak >= 5) add(Achievement.STREAK)
+                if (profile.risk.exact >= 20) add(Achievement.EYE)
+            },
+        )
+        runAchievements = runAchievements + opened
+        saveProfile()
+        save()
+        return Prediction(
+            chance = chance,
+            guess = guess,
+            points = gained,
+            streak = runRisk.streak,
+            fast = exact && Intuition.isFast(seconds),
+            find = find,
+            opened = opened,
+            rankUp = profile.rank.takeIf { it != rankBefore },
+        )
+    }
+
+    private fun awardForRun(row: Int, won: Boolean) {
+        runAchievements = runAchievements + profile.award(
+            buildList {
+                if (row >= 5) add(Achievement.DEPTH)
+                if (won) add(Achievement.DEVOURER)
+                if (runRisk.asked >= 10 && runRisk.accuracy >= 70) add(Achievement.SOBER)
+            },
+        )
+    }
+
+    fun toggleRisk() {
+        profile.askRisk = !profile.askRisk
+        saveProfile()
+    }
+
+    fun toggleSound() {
+        profile.soundOn = !profile.soundOn
+        saveProfile()
     }
 
     // ---- лавка ---------------------------------------------------------

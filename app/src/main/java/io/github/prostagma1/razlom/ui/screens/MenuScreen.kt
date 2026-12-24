@@ -95,8 +95,8 @@ fun MenuScreen(game: Game, onContinue: () -> Unit, onStart: (Squad) -> Unit) {
             Spacer(Modifier.height(10.dp))
             AnimatedVisibility(shown, enter = fadeIn(tween(900)) + slideInVertically { it / 6 }) {
                 Text(
-                    "Восемь переходов до Пожирателя. Ведите отряд, выбирайте путь, " +
-                        "не растеряйте людей по дороге.",
+                    "Тактический тренажёр оценки риска. Ведите отряд к Пожирателю и учитесь " +
+                        "видеть настоящие шансы, а не надеяться на удачу.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Steel,
                     textAlign = TextAlign.Center,
@@ -153,6 +153,8 @@ fun MenuScreen(game: Game, onContinue: () -> Unit, onStart: (Squad) -> Unit) {
                     }
 
                     Spacer(Modifier.height(20.dp))
+                    RiskPanel(game)
+                    Spacer(Modifier.height(10.dp))
                     ProgressPanel(game)
                     Spacer(Modifier.height(24.dp))
                 }
@@ -247,16 +249,18 @@ private fun ProgressPanel(game: Game) {
 fun EndScreen(
     title: String,
     subtitle: String,
-    unlocked: List<String>,
+    game: Game,
     onRestart: () -> Unit,
     onMenu: () -> Unit,
 ) {
+    val unlocked = game.unlocked
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(28.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -273,6 +277,9 @@ fun EndScreen(
                 textAlign = TextAlign.Center,
             )
         }
+
+        Spacer(Modifier.height(20.dp))
+        AnimatedVisibility(shown, enter = fadeIn(tween(1000))) { RiskSummary(game) }
 
         if (unlocked.isNotEmpty()) {
             Spacer(Modifier.height(20.dp))

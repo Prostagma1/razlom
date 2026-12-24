@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,12 +81,19 @@ import androidx.compose.ui.unit.sp
 import io.github.prostagma1.razlom.game.Ability
 import io.github.prostagma1.razlom.game.BattleState
 import io.github.prostagma1.razlom.game.Combatant
+import io.github.prostagma1.razlom.game.Game
+import io.github.prostagma1.razlom.game.Intuition
 import io.github.prostagma1.razlom.game.Outcome
 import io.github.prostagma1.razlom.game.Pos
+import io.github.prostagma1.razlom.game.Prediction
+import io.github.prostagma1.razlom.game.Relic
+import io.github.prostagma1.razlom.game.RiskStats
 import io.github.prostagma1.razlom.game.SkillTarget
 import io.github.prostagma1.razlom.game.Status
 import io.github.prostagma1.razlom.game.Team
 import io.github.prostagma1.razlom.game.Terrain
+import io.github.prostagma1.razlom.ui.LocalSounds
+import io.github.prostagma1.razlom.ui.Sound
 import io.github.prostagma1.razlom.ui.theme.Arcane
 import io.github.prostagma1.razlom.ui.theme.Blood
 import io.github.prostagma1.razlom.ui.theme.Bone
@@ -101,9 +109,20 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 @Composable
-fun BattleScreen(battle: BattleState, onFinished: () -> Unit) {
+fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
     val measurer = rememberTextMeasurer()
     val haptics = LocalHapticFeedback.current
+    val sounds = LocalSounds.current
+
+    // Звук следует за броском, а не за нажатием: врага тоже слышно.
+    val lastSeq = battle.lastRoll?.seq ?: 0
+    LaunchedEffect(lastSeq) {
+        val roll = battle.lastRoll ?: return@LaunchedEffect
+        sounds.play(if (roll.crit) Sound.CRIT else if (roll.healing) Sound.HEAL else Sound.HIT)
+    }
+    LaunchedEffect(battle.outcome) {
+        battle.outcome?.let { sounds.play(if (it == Outcome.VICTORY) Sound.WIN else Sound.LOSE) }
+    }
 
     val anims = remember(battle) { mutableMapOf<Int, UnitAnim>() }
     battle.units.forEach { anims.getOrPut(it.id) { UnitAnim(it.pos) } }
@@ -129,6 +148,31 @@ fun BattleScreen(battle: BattleState, onFinished: () -> Unit) {
     var skillMode by remember(battle) { mutableStateOf(false) }
     var selected by remember(battle) { mutableStateOf<Int?>(null) }
     var showLog by remember(battle) { mutableStateOf(false) }
+
+    // Удар, перед которым игрок оценивает риск, и сколько раз его уже спросили.
+    var pending by remember(battle) { mutableStateOf<PendingStrike?>(null) }
+    var askedInBattle by remember(battle) { mutableIntStateOf(0) }
+    // По кому на этом ходу уже смотрели расчёт: спрашивать подсмотренное незачем.
+    val peeked = remember(battle, battle.turnCount) { mutableSetOf<Int>() }
+
+    fun strike(target: Combatant, withSkill: Boolean) {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (withSkill) battle.useSkill(target) else battle.act(target)
+    }
+
+    /** Бьёт сразу или сначала спрашивает прогноз, если исход и правда неясен. */
+    fun aim(target: Combatant, withSkill: Boolean) {
+        val forecast = battle.forecast(target, withSkill)
+        val ask = game.profile.askRisk && askedInBattle < Intuition.PER_BATTLE &&
+            target.team == Team.ENEMY && target.id !in peeked &&
+            forecast != null && Intuition.worthAsking(forecast)
+        if (ask && forecast != null) {
+            askedInBattle++
+            pending = PendingStrike(target, withSkill, forecast)
+        } else {
+            strike(target, withSkill)
+        }
+    }
 
     // Разведка: в начале боя поле открыто, потом опускается туман.
     var scouting by remember(battle) { mutableStateOf(true) }
@@ -182,7 +226,7 @@ fun BattleScreen(battle: BattleState, onFinished: () -> Unit) {
     )
 
     Column(Modifier.fillMaxSize()) {
-        TurnBar(battle)
+        TurnBar(battle, game.runRisk)
         TurnOrderStrip(battle)
 
         Box(
@@ -236,6 +280,7 @@ fun BattleScreen(battle: BattleState, onFinished: () -> Unit) {
                                     }
                                     )
                                 selected = if (aimable) unit.id else null
+                                if (aimable) peeked += unit.id
                             },
                             onTap = { tap ->
                                 val p = cellAt(tap) ?: return@detectTapGestures
@@ -245,19 +290,15 @@ fun BattleScreen(battle: BattleState, onFinished: () -> Unit) {
 
                                     skillMode -> {
                                         val aim = skillAims.firstOrNull { it.pos == p }
-                                        if (aim != null) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            battle.useSkill(aim)
-                                        }
+                                        if (aim != null) aim(aim, withSkill = true)
                                         skillMode = false
                                         selected = null
                                     }
 
                                     unit != null && battle.canTarget(active, unit) -> {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         inspected = null
                                         selected = null
-                                        battle.act(unit)
+                                        aim(unit, withSkill = false)
                                     }
 
                                     unit != null -> {
@@ -577,6 +618,22 @@ fun BattleScreen(battle: BattleState, onFinished: () -> Unit) {
         )
     }
 
+    pending?.let { waiting ->
+        RiskDialog(
+            strike = waiting,
+            rerollOnes = Relic.LUCKY_BONES in battle.relics,
+            critMultiplier = if (Relic.JAGGED in battle.relics) 3 else 2,
+            onPredict = { guess, seconds ->
+                game.predict(waiting.forecast.lethalChance, guess, seconds)
+            },
+            onStrike = { prediction ->
+                pending = null
+                strike(waiting.target, waiting.withSkill)
+                if (prediction != null) battle.log += lesson(prediction, killed = !waiting.target.alive)
+            },
+        )
+    }
+
     battle.outcome?.let { outcome ->
         val won = outcome == Outcome.VICTORY
         AlertDialog(
@@ -597,6 +654,18 @@ fun BattleScreen(battle: BattleState, onFinished: () -> Unit) {
             },
             confirmButton = { TextButton(onClick = onFinished) { Text("Дальше") } },
         )
+    }
+}
+
+/** Главный урок игры: хорошая оценка и удачный исход — не одно и то же. */
+private fun lesson(p: Prediction, killed: Boolean): String {
+    val chance = "🎯 Шанс был ${percent(p.chance)}"
+    val likely = p.chance >= 0.5
+    return when {
+        killed && likely -> "$chance — цель пала, как и ожидалось"
+        killed -> "$chance — цель пала: повезло, но рассчитывать на это нельзя"
+        likely -> "$chance — цель устояла: верный расчёт не обещает исход"
+        else -> "$chance — цель устояла, как и ожидалось"
     }
 }
 
@@ -647,7 +716,7 @@ private fun UnitAnimator(
 }
 
 @Composable
-private fun TurnBar(battle: BattleState) {
+private fun TurnBar(battle: BattleState, risk: RiskStats) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -656,6 +725,11 @@ private fun TurnBar(battle: BattleState) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("Раунд ${battle.round}", style = MaterialTheme.typography.titleSmall, color = Steel)
+        Text(
+            "🎯 ${risk.points}" + if (risk.streak > 1) " · серия ${risk.streak} 🔥" else "",
+            style = MaterialTheme.typography.labelLarge,
+            color = Gold,
+        )
         val alive = battle.units.count { it.team == Team.ENEMY && it.alive }
         Text(
             "Врагов: $alive",

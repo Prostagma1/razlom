@@ -22,8 +22,8 @@ android {
         applicationId = "io.github.prostagma1.razlom"
         minSdk = 36
         targetSdk = 37
-        versionCode = 9
-        versionName = "1.5.1"
+        versionCode = 10
+        versionName = "1.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

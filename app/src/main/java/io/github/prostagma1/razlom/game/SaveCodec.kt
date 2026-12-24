@@ -21,6 +21,10 @@ object SaveCodec {
         appendLine("bestRow=${profile.bestRow}")
         appendLine("runsPlayed=${profile.runsPlayed}")
         appendLine("runsWon=${profile.runsWon}")
+        appendLine("risk=${profile.risk.encode()}")
+        appendLine("achievements=${profile.achievements.joinToString(",") { it.name }}")
+        appendLine("askRisk=${profile.askRisk}")
+        appendLine("sound=${profile.soundOn}")
     }
 
     fun decodeProfile(text: String, into: Profile): Boolean = runCatching {
@@ -32,6 +36,15 @@ object SaveCodec {
             runsPlayed = map["runsPlayed"]?.toInt() ?: 0,
             runsWon = map["runsWon"]?.toInt() ?: 0,
         )
+        // В профилях до прогнозов этих строк нет — остаются значения по умолчанию.
+        into.restoreRisk(
+            risk = RiskStats.decode(map["risk"]),
+            achievements = map["achievements"].orEmpty().split(',')
+                .mapNotNull { name -> Achievement.entries.firstOrNull { it.name == name } }
+                .toSet(),
+            askRisk = map["askRisk"] != "false",
+            soundOn = map["sound"] != "false",
+        )
         true
     }.getOrDefault(false)
 
@@ -41,6 +54,8 @@ object SaveCodec {
         appendLine("v=$VERSION")
         appendLine("screen=${game.screen.name}")
         appendLine("gold=${game.gold}")
+        appendLine("risk=${game.runRisk.encode()}")
+        appendLine("earned=${game.runAchievements.joinToString(",") { it.name }}")
         appendLine("node=${game.currentNodeId ?: -1}")
         appendLine("uid=${game.nextHeroUid}")
         appendLine("notice=${game.notice}")
@@ -130,6 +145,9 @@ object SaveCodec {
             .forEach { game.relics += it }
 
         game.gold = one("gold")?.toInt() ?: 0
+        game.runRisk = RiskStats.decode(one("risk"))
+        game.runAchievements = one("earned").orEmpty().split(',')
+            .mapNotNull { name -> Achievement.entries.firstOrNull { it.name == name } }
         game.nextHeroUid = one("uid")?.toInt() ?: game.party.size
         game.notice = one("notice").orEmpty()
         game.currentNodeId = one("node")?.toInt()?.takeIf { it >= 0 }

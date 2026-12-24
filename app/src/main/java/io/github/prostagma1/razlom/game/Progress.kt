@@ -2,6 +2,7 @@ package io.github.prostagma1.razlom.game
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /** Готовый стартовый состав. Открывается за глубину прошлых забегов. */
@@ -72,6 +73,39 @@ class Profile(bestRow: Int = 0, runsPlayed: Int = 0, runsWon: Int = 0) {
         private set
     var runsWon by mutableIntStateOf(runsWon)
         private set
+
+    /** Прогнозы риска за всё время: очки, точность, лучшая серия. */
+    var risk by mutableStateOf(RiskStats())
+        internal set
+    var achievements by mutableStateOf<Set<Achievement>>(emptySet())
+        private set
+
+    /** Настройки: спрашивать ли прогнозы и играть ли звуки. */
+    var askRisk by mutableStateOf(true)
+        internal set
+    var soundOn by mutableStateOf(true)
+        internal set
+
+    val rank: Rank get() = Rank.of(risk.points)
+
+    /** Отмечает достижения и возвращает только те, которых раньше не было. */
+    fun award(earned: Collection<Achievement>): List<Achievement> {
+        val fresh = earned.filter { it !in achievements }
+        achievements = achievements + fresh
+        return fresh
+    }
+
+    internal fun restoreRisk(
+        risk: RiskStats,
+        achievements: Set<Achievement>,
+        askRisk: Boolean,
+        soundOn: Boolean,
+    ) {
+        this.risk = risk
+        this.achievements = achievements
+        this.askRisk = askRisk
+        this.soundOn = soundOn
+    }
 
     val unlockedUnits: Set<String> get() = Unlocks.unitsFor(bestRow)
     val squads: List<Squad> get() = Squads.all.filter { bestRow >= it.requiredRow }

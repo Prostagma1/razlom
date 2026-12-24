@@ -15,6 +15,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +36,13 @@ import io.github.prostagma1.razlom.ui.theme.InkRaised
 
 @Composable
 fun GameApp(game: Game) {
+    val sounds = remember(game) { SoundPlayer { game.profile.soundOn } }
+    DisposableEffect(sounds) { onDispose { sounds.release() } }
+    CompositionLocalProvider(LocalSounds provides sounds) { GameScreens(game) }
+}
+
+@Composable
+private fun GameScreens(game: Game) {
     var askExit by remember { mutableStateOf(false) }
 
     // Системная «назад» больше не закрывает игру посреди боя.
@@ -87,7 +96,7 @@ fun GameApp(game: Game) {
                     )
 
                     Screen.BATTLE -> game.battle?.let {
-                        BattleScreen(it, onFinished = game::resolveBattle)
+                        BattleScreen(game, it, onFinished = game::resolveBattle)
                     }
 
                     Screen.REWARD -> RewardScreen(
@@ -110,7 +119,7 @@ fun GameApp(game: Game) {
                     Screen.GAME_OVER -> EndScreen(
                         title = "Отряд не вернулся",
                         subtitle = "Разлом сомкнулся за вами. Следующие пойдут дальше.",
-                        unlocked = game.unlocked,
+                        game = game,
                         onRestart = { game.newRun(game.lastSquad) },
                         onMenu = game::toMenu,
                     )
@@ -118,7 +127,7 @@ fun GameApp(game: Game) {
                     Screen.RUN_WON -> EndScreen(
                         title = "Пожиратель повержен",
                         subtitle = "Отряд прошёл все восемь переходов. Попробуйте другой состав.",
-                        unlocked = game.unlocked,
+                        game = game,
                         onRestart = { game.newRun(game.lastSquad) },
                         onMenu = game::toMenu,
                     )
