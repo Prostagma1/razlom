@@ -10,10 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -26,13 +23,13 @@ import io.github.prostagma1.razlom.game.Game
 import io.github.prostagma1.razlom.game.NodeKind
 import io.github.prostagma1.razlom.game.Screen
 import io.github.prostagma1.razlom.ui.screens.BattleScreen
+import io.github.prostagma1.razlom.ui.screens.Confirm
+import io.github.prostagma1.razlom.ui.screens.ContractScreen
 import io.github.prostagma1.razlom.ui.screens.EndScreen
 import io.github.prostagma1.razlom.ui.screens.MapScreen
 import io.github.prostagma1.razlom.ui.screens.MenuScreen
 import io.github.prostagma1.razlom.ui.screens.RewardScreen
 import io.github.prostagma1.razlom.ui.screens.ShopScreen
-import io.github.prostagma1.razlom.ui.theme.Ember
-import io.github.prostagma1.razlom.ui.theme.InkRaised
 
 @Composable
 fun GameApp(game: Game) {
@@ -54,20 +51,16 @@ private fun GameScreens(game: Game) {
     }
 
     if (askExit) {
-        AlertDialog(
-            onDismissRequest = { askExit = false },
-            containerColor = InkRaised,
-            title = { Text("Выйти в меню?", color = Ember) },
-            text = { Text("Забег сохранится — вернётесь к нему кнопкой «Продолжить забег».") },
-            confirmButton = {
-                TextButton(onClick = {
-                    askExit = false
-                    game.exitToMenu()
-                }) { Text("Выйти") }
+        Confirm(
+            title = "Выйти в меню?",
+            text = "Забег сохранится. Вернуться к нему можно кнопкой «Продолжить забег».",
+            yes = "Выйти",
+            no = "Остаться",
+            onYes = {
+                askExit = false
+                game.exitToMenu()
             },
-            dismissButton = {
-                TextButton(onClick = { askExit = false }) { Text("Остаться") }
-            },
+            onNo = { askExit = false },
         )
     }
 
@@ -95,8 +88,10 @@ private fun GameScreens(game: Game) {
                         onMenu = { askExit = true },
                     )
 
+                    Screen.CONTRACT -> game.battle?.let { ContractScreen(game, it) }
+
                     Screen.BATTLE -> game.battle?.let {
-                        BattleScreen(game, it, onFinished = game::resolveBattle)
+                        BattleScreen(it, game.contract, last = game.currentKind == NodeKind.BOSS, onFinished = game::resolveBattle)
                     }
 
                     Screen.REWARD -> RewardScreen(
@@ -105,6 +100,7 @@ private fun GameScreens(game: Game) {
                             NodeKind.ELITE -> "Богатая добыча"
                             else -> "Трофеи"
                         },
+                        settlement = game.settlement,
                         rewards = game.rewards,
                         party = game.party,
                         onPick = game::takeReward,

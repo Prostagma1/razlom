@@ -26,6 +26,7 @@ class SaveAndProgressTest {
         val storage = MemoryStorage()
         val first = freshRun(storage)
         first.enterNode(first.available.first()) // первый узел всегда бой
+        first.signContract(null)
         first.gold = 123
         first.relics += Relic.BOOTS
         first.save()
@@ -58,6 +59,7 @@ class SaveAndProgressTest {
         val storage = MemoryStorage()
         val game = freshRun(storage)
         game.enterNode(game.available.first())
+        game.signContract(null)
 
         // Добиваем свой отряд руками и подтверждаем исход.
         val battle = game.battle!!

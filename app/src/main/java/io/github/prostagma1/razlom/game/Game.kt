@@ -7,7 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlin.random.Random
 
-enum class Screen { MENU, MAP, BATTLE, REWARD, SHOP, GAME_OVER, RUN_WON }
+enum class Screen { MENU, MAP, CONTRACT, BATTLE, REWARD, SHOP, GAME_OVER, RUN_WON }
 
 /**
  * Состояние забега: отряд, карта узлов, текущий бой и экран.
@@ -46,8 +46,16 @@ class Game(
     var unlocked by mutableStateOf<List<String>>(emptyList())
         internal set
 
-    /** Прогнозы риска этого забега и достижения, взятые за него, — для экрана итогов. */
-    var runRisk by mutableStateOf(RiskStats())
+    /** Предложенные перед боем контракты, взятый контракт и расчёт по нему. */
+    var offers by mutableStateOf<List<Contract>>(emptyList())
+        internal set
+    var contract by mutableStateOf<Contract?>(null)
+        internal set
+    var settlement by mutableStateOf<Settlement?>(null)
+        internal set
+
+    /** Контракты этого забега и достижения, взятые за него, — для экрана итогов. */
+    var runContracts by mutableStateOf(ContractStats())
         internal set
     var runAchievements by mutableStateOf<List<Achievement>>(emptyList())
         internal set
@@ -85,19 +93,21 @@ class Game(
         relics.clear()
         squad.members.forEach { party += hire(it) }
         gold = 0
-        runRisk = RiskStats()
-        runAchievements = emptyList()
         map = MapGenerator.generate(rng)
         visited.clear()
         available.clear()
         available += map.rows.first().map { it.id }
         currentNodeId = null
         battle = null
+        offers = emptyList()
+        contract = null
+        settlement = null
+        runContracts = ContractStats()
+        runAchievements = emptyList()
         rewards = emptyList()
         shop = emptyList()
         unlocked = emptyList()
-        notice = "Отряд «${squad.name}» выступает в путь · HP " +
-            party.joinToString(" / ") { "${it.maxHp}" }
+        notice = "Отряд «${squad.name}» выступает в путь"
         profile.startRun()
         screen = Screen.MAP
         saveProfile()
@@ -133,6 +143,7 @@ class Game(
         currentNodeId = nodeId
         visited += nodeId
         available.clear()
+        settlement = null
 
         when (node.kind) {
             NodeKind.REST -> {
@@ -152,15 +163,30 @@ class Game(
             }
 
             else -> {
-                battle = BattleFactory.create(
+                val fight = BattleFactory.create(
                     party,
                     Encounters.foesFor(node.kind, node.row, rng),
                     rng,
                     relicSet,
                 ).also { watch(it) }
-                screen = Screen.BATTLE
+                battle = fight
+                contract = null
+                offers = Contracts.offers(
+                    fight, node.kind, node.row,
+                    Encounters.goldFor(node.kind, node.row, relicSet), rng,
+                )
+                screen = Screen.CONTRACT
             }
         }
+        save()
+    }
+
+    /** Берёт контракт или, если [choice] пуст, идёт в бой без него. */
+    fun signContract(choice: Contract?) {
+        if (screen != Screen.CONTRACT) return
+        contract = choice
+        offers = emptyList()
+        screen = Screen.BATTLE
         save()
     }
 
@@ -171,6 +197,7 @@ class Game(
 
         if (state.outcome == Outcome.DEFEAT) {
             unlocked = profile.finishRun(currentRow, won = false)
+            settle(state, last = true)
             awardForRun(currentRow, won = false)
             screen = Screen.GAME_OVER
             saveProfile()
@@ -192,6 +219,7 @@ class Game(
         val earned = Encounters.goldFor(node?.kind ?: NodeKind.BATTLE, node?.row ?: 0, relicSet)
         gold += earned
         notice = "Золота получено: $earned"
+        settle(state, last = node?.kind == NodeKind.BOSS)
 
         if (node?.kind == NodeKind.BOSS) {
             unlocked = profile.finishRun(MapGenerator.DEPTH - 1, won = true)
@@ -212,8 +240,89 @@ class Game(
         save()
     }
 
+    /**
+     * Рассчитывается по контракту после боя. Обычный заработок уже в кошельке:
+     * выполненный контракт добавляет к нему, сорванный — удерживает часть.
+     * [last] — забег на этом кончился, золото и находки уже ни к чему.
+     */
+    private fun settle(state: BattleState, last: Boolean) {
+        val deal = contract ?: return
+        contract = null
+        val success = deal.fulfilled(state)
+        val rankBefore = profile.rank
+        val goldChange = when {
+            last -> 0
+            success -> deal.bonus
+            else -> -minOf(deal.penalty, gold)
+        }
+        gold += goldChange
+
+        val pointsBefore = runContracts.points
+        runContracts = runContracts.with(deal.tier, success, goldChange)
+        val gained = runContracts.points - pointsBefore
+        // Серия считается внутри забега, поэтому в профиль она копируется, а не копится.
+        val total = profile.contracts.with(deal.tier, success, goldChange)
+        profile.contracts = total.copy(
+            points = profile.contracts.points + gained,
+            streak = runContracts.streak,
+            bestStreak = maxOf(profile.contracts.bestStreak, runContracts.streak),
+        )
+
+        val find = if (success && !last && runContracts.streak % 2 == 0) lucky() else null
+        val opened = profile.award(
+            buildList {
+                if (success) add(Achievement.FIRST_DEAL)
+                if (success && deal.tier == Tier.DARING) add(Achievement.DARE)
+                if (runContracts.streak >= 3) add(Achievement.DEAL_STREAK)
+                if (profile.contracts.totalDone >= 15) add(Achievement.VETERAN)
+            },
+        )
+        runAchievements = runAchievements + opened
+        settlement = Settlement(
+            contract = deal,
+            success = success,
+            gold = goldChange,
+            points = gained,
+            streak = runContracts.streak,
+            find = find,
+            opened = opened,
+            rankUp = profile.rank.takeIf { it != rankBefore },
+        )
+        saveProfile()
+    }
+
+    /** Случайная находка: лечение, если есть кого лечить, или золото. */
+    private fun lucky(): String {
+        val wounded = party.any { it.hp < it.maxHp }
+        if (wounded && rng.nextBoolean()) {
+            party.forEach { it.heal(8) }
+            return "отряд вылечен на 8 HP"
+        }
+        val coins = rng.nextInt(10, 21)
+        gold += coins
+        return "+$coins золота"
+    }
+
+    private fun awardForRun(row: Int, won: Boolean) {
+        runAchievements = runAchievements + profile.award(
+            buildList {
+                if (row >= 5) add(Achievement.DEPTH)
+                if (won) add(Achievement.DEVOURER)
+                if (runContracts.totalTaken >= 4 && runContracts.totalDone == runContracts.totalTaken) {
+                    add(Achievement.MEASURE)
+                }
+            },
+        )
+    }
+
+    fun toggleSound() {
+        profile.soundOn = !profile.soundOn
+        saveProfile()
+    }
+
     fun takeReward(reward: Reward) {
         var rolled: String? = null
+        settlement = null
         when (reward) {
             is Reward.Recruit -> if (party.size < Encounters.MAX_PARTY) {
                 val hero = hire(reward.type)
@@ -234,79 +343,6 @@ class Game(
         notice = rolled ?: reward.title
         rewards = emptyList()
         openNextChoices(currentNodeId?.let { map.nodes[it] })
-    }
-
-    // ---- прогнозы риска ------------------------------------------------
-
-    /**
-     * Засчитывает прогноз: [guess] — выбранная ступень или null, если время вышло.
-     * Очки идут и в забег, и в профиль; серия считается внутри забега.
-     */
-    fun predict(chance: Double, guess: RiskBand?, seconds: Double): Prediction {
-        val before = runRisk
-        val rankBefore = profile.rank
-        runRisk = Intuition.score(before, chance, guess, seconds)
-        val gained = runRisk.points - before.points
-        val exact = runRisk.exact > before.exact
-
-        val total = profile.risk
-        profile.risk = RiskStats(
-            asked = total.asked + 1,
-            exact = total.exact + if (exact) 1 else 0,
-            points = total.points + gained,
-            streak = runRisk.streak,
-            bestStreak = maxOf(total.bestStreak, runRisk.streak),
-            bias = total.bias + runRisk.bias - before.bias,
-        )
-
-        val find = if (exact) Intuition.find(runRisk.streak, rng) else null
-        when (find) {
-            is Find.Coins -> gold += find.amount
-            is Find.Ward -> battle?.active?.let { it.shield += find.amount }
-            null -> Unit
-        }
-
-        val opened = profile.award(
-            buildList {
-                if (exact) add(Achievement.FIRST)
-                if (exact && seconds < 3.0) add(Achievement.COOL)
-                if (runRisk.streak >= 5) add(Achievement.STREAK)
-                if (profile.risk.exact >= 20) add(Achievement.EYE)
-            },
-        )
-        runAchievements = runAchievements + opened
-        saveProfile()
-        save()
-        return Prediction(
-            chance = chance,
-            guess = guess,
-            points = gained,
-            streak = runRisk.streak,
-            fast = exact && Intuition.isFast(seconds),
-            find = find,
-            opened = opened,
-            rankUp = profile.rank.takeIf { it != rankBefore },
-        )
-    }
-
-    private fun awardForRun(row: Int, won: Boolean) {
-        runAchievements = runAchievements + profile.award(
-            buildList {
-                if (row >= 5) add(Achievement.DEPTH)
-                if (won) add(Achievement.DEVOURER)
-                if (runRisk.asked >= 10 && runRisk.accuracy >= 70) add(Achievement.SOBER)
-            },
-        )
-    }
-
-    fun toggleRisk() {
-        profile.askRisk = !profile.askRisk
-        saveProfile()
-    }
-
-    fun toggleSound() {
-        profile.soundOn = !profile.soundOn
-        saveProfile()
     }
 
     // ---- лавка ---------------------------------------------------------

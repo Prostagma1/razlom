@@ -74,37 +74,21 @@ class Profile(bestRow: Int = 0, runsPlayed: Int = 0, runsWon: Int = 0) {
     var runsWon by mutableIntStateOf(runsWon)
         private set
 
-    /** Прогнозы риска за всё время: очки, точность, лучшая серия. */
-    var risk by mutableStateOf(RiskStats())
+    /** Контракты за всё время: слава, серии, выполненное по ступеням. */
+    var contracts by mutableStateOf(ContractStats())
         internal set
     var achievements by mutableStateOf<Set<Achievement>>(emptySet())
-        private set
-
-    /** Настройки: спрашивать ли прогнозы и играть ли звуки. */
-    var askRisk by mutableStateOf(true)
         internal set
     var soundOn by mutableStateOf(true)
         internal set
 
-    val rank: Rank get() = Rank.of(risk.points)
+    val rank: Rank get() = Rank.of(contracts.points)
 
     /** Отмечает достижения и возвращает только те, которых раньше не было. */
     fun award(earned: Collection<Achievement>): List<Achievement> {
         val fresh = earned.filter { it !in achievements }
         achievements = achievements + fresh
         return fresh
-    }
-
-    internal fun restoreRisk(
-        risk: RiskStats,
-        achievements: Set<Achievement>,
-        askRisk: Boolean,
-        soundOn: Boolean,
-    ) {
-        this.risk = risk
-        this.achievements = achievements
-        this.askRisk = askRisk
-        this.soundOn = soundOn
     }
 
     val unlockedUnits: Set<String> get() = Unlocks.unitsFor(bestRow)

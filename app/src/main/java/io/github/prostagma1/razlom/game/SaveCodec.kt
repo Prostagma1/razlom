@@ -21,9 +21,8 @@ object SaveCodec {
         appendLine("bestRow=${profile.bestRow}")
         appendLine("runsPlayed=${profile.runsPlayed}")
         appendLine("runsWon=${profile.runsWon}")
-        appendLine("risk=${profile.risk.encode()}")
+        appendLine("contracts=${profile.contracts.encode()}")
         appendLine("achievements=${profile.achievements.joinToString(",") { it.name }}")
-        appendLine("askRisk=${profile.askRisk}")
         appendLine("sound=${profile.soundOn}")
     }
 
@@ -36,15 +35,12 @@ object SaveCodec {
             runsPlayed = map["runsPlayed"]?.toInt() ?: 0,
             runsWon = map["runsWon"]?.toInt() ?: 0,
         )
-        // В профилях до прогнозов этих строк нет — остаются значения по умолчанию.
-        into.restoreRisk(
-            risk = RiskStats.decode(map["risk"]),
-            achievements = map["achievements"].orEmpty().split(',')
-                .mapNotNull { name -> Achievement.entries.firstOrNull { it.name == name } }
-                .toSet(),
-            askRisk = map["askRisk"] != "false",
-            soundOn = map["sound"] != "false",
-        )
+        // Версия 1.6 копила очки за прогнозы шансов — они переходят в славу.
+        into.contracts = ContractStats.decode(map["contracts"])
+            ?: ContractStats(points = map["risk"]?.split('|')?.getOrNull(2)?.toIntOrNull() ?: 0)
+        into.achievements = map["achievements"].orEmpty().split(',')
+            .mapNotNull { name -> Achievement.entries.firstOrNull { it.name == name } }.toSet()
+        into.soundOn = map["sound"] != "false"
         true
     }.getOrDefault(false)
 
@@ -54,8 +50,10 @@ object SaveCodec {
         appendLine("v=$VERSION")
         appendLine("screen=${game.screen.name}")
         appendLine("gold=${game.gold}")
-        appendLine("risk=${game.runRisk.encode()}")
+        appendLine("contracts=${game.runContracts.encode()}")
         appendLine("earned=${game.runAchievements.joinToString(",") { it.name }}")
+        game.offers.forEach { appendLine("deal=${it.encode()}") }
+        game.contract?.let { appendLine("contract=${it.encode()}") }
         appendLine("node=${game.currentNodeId ?: -1}")
         appendLine("uid=${game.nextHeroUid}")
         appendLine("notice=${game.notice}")
@@ -86,6 +84,7 @@ object SaveCodec {
             appendLine("bround=${battle.round}")
             appendLine("bmoves=${battle.movesLeft}")
             appendLine("btalisman=${if (battle.talismanSpent) 1 else 0}")
+            battle.firstFoeDown?.let { appendLine("bfirst=$it") }
             appendLine("bqueue=${battle.queueIds.joinToString(",")}")
             appendLine(
                 "bterr=" + battle.terrain.entries.joinToString(";") {
@@ -145,9 +144,12 @@ object SaveCodec {
             .forEach { game.relics += it }
 
         game.gold = one("gold")?.toInt() ?: 0
-        game.runRisk = RiskStats.decode(one("risk"))
+        game.runContracts = ContractStats.decode(one("contracts")) ?: ContractStats()
         game.runAchievements = one("earned").orEmpty().split(',')
             .mapNotNull { name -> Achievement.entries.firstOrNull { it.name == name } }
+        game.offers = many("deal").mapNotNull { Contract.decode(it) }
+        game.contract = one("contract")?.let { Contract.decode(it) }
+        game.settlement = null
         game.nextHeroUid = one("uid")?.toInt() ?: game.party.size
         game.notice = one("notice").orEmpty()
         game.currentNodeId = one("node")?.toInt()?.takeIf { it >= 0 }
@@ -181,6 +183,7 @@ object SaveCodec {
                     queue = one("bqueue").orEmpty().ids(),
                     movesLeft = one("bmoves")!!.toInt(),
                     talismanSpent = one("btalisman") == "1",
+                    firstFoeDown = one("bfirst")?.toInt(),
                 ),
             )
         } else {
@@ -188,7 +191,8 @@ object SaveCodec {
         }
 
         val screen = Screen.valueOf(one("screen")!!)
-        game.screen = if (screen == Screen.BATTLE && game.battle == null) Screen.MAP else screen
+        val fighting = screen == Screen.BATTLE || screen == Screen.CONTRACT
+        game.screen = if (fighting && game.battle == null) Screen.MAP else screen
         true
     }.getOrDefault(false)
 

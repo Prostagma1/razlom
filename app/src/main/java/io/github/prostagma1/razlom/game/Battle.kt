@@ -32,6 +32,7 @@ class BattleState(
         val queue: List<Int>,
         val movesLeft: Int,
         val talismanSpent: Boolean,
+        val firstFoeDown: Int? = null,
     )
 
     val units = mutableStateListOf<Combatant>().apply { addAll(combatants) }
@@ -46,6 +47,10 @@ class BattleState(
 
     private val queue = mutableStateListOf<Int>()
     internal var talismanSpent = false
+        private set
+
+    /** Кто из врагов пал первым — для контрактов на охоту. */
+    var firstFoeDown by mutableStateOf<Int?>(null)
         private set
 
     // Объявлено до init: init сразу начинает первый ход и трогает счётчик.
@@ -104,6 +109,7 @@ class BattleState(
             queue.addAll(restore.queue)
             movesLeft = restore.movesLeft
             talismanSpent = restore.talismanSpent
+            firstFoeDown = restore.firstFoeDown
             // Из сохранения отменять нечего: ход начался ещё до записи.
             turnStart = active?.pos
             turnStartMoves = restore.movesLeft
@@ -265,7 +271,21 @@ class BattleState(
      */
     fun reachable(): Map<Pos, Int> {
         val start = active?.pos ?: return emptyMap()
-        val budget = movesLeft
+        return walk(start, movesLeft)
+    }
+
+    /** Клетки, которые боец может ударить за свой ближайший ход: дошёл и достал. */
+    fun threat(unit: Combatant): Set<Pos> {
+        val stands = walk(unit.pos, unit.type.move).keys + unit.pos
+        return buildSet {
+            for (y in 0 until height) for (x in 0 until width) {
+                val p = Pos(x, y)
+                if (passable(p) && stands.any { it.reach(p) <= unit.type.range }) add(p)
+            }
+        }
+    }
+
+    private fun walk(start: Pos, budget: Int): Map<Pos, Int> {
         val best = mutableMapOf(start to 0)
 
         var changed = true
@@ -752,6 +772,7 @@ class BattleState(
                 to.clearStatuses()
                 to.shield = 0
                 log += "${to.type.name} пал"
+                if (to.team == Team.ENEMY && firstFoeDown == null) firstFoeDown = to.id
                 if (to.team == Team.PLAYER && Relic.FURY in relics) {
                     units.filter { it.alive && it.team == Team.PLAYER }.forEach { it.battleAtk += 3 }
                     log += "Тотем ярости: отряд бьёт сильнее"

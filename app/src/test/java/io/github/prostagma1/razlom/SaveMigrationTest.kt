@@ -25,6 +25,7 @@ class SaveMigrationTest {
         // Готовим настоящее сохранение и опускаем его до старого формата.
         val original = Game(Random(11), storage).apply { newRun(Squads.ZASTAVA) }
         original.enterNode(original.available.first())
+        original.signContract(null)
         val terrain = original.battle!!.terrain
         val fresh = SaveCodec.encodeRun(original)
 

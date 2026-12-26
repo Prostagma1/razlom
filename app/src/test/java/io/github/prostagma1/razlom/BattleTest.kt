@@ -49,6 +49,23 @@ class BattleTest {
     }
 
     @Test
+    fun `зона угрозы — это ход плюс дальность, без камней`() {
+        val battle = BattleState(
+            width = 7,
+            height = 1,
+            combatants = listOf(
+                fighter(0, Roster.LATNIK, Team.PLAYER, Pos(6, 0)),
+                fighter(1, Roster.GHOUL, Team.ENEMY, Pos(0, 0)),
+            ),
+            terrain = mapOf(Pos(3, 0) to Terrain.ROCK),
+        )
+        // Упырь ходит на четыре клетки, но камень держит его на второй: дальше не достать.
+        assertEquals(setOf(Pos(0, 0), Pos(1, 0), Pos(2, 0)), battle.threat(battle.units[1]))
+        // Латник в открытую сторону: три шага и удар на клетку, но камень на пути.
+        assertEquals(setOf(Pos(4, 0), Pos(5, 0), Pos(6, 0)), battle.threat(battle.units[0]))
+    }
+
+    @Test
     fun `препятствия и бойцы не пропускают сквозь себя`() {
         val battle = BattleState(
             width = 3,

@@ -135,6 +135,7 @@ class CritAndRelicTest {
         val storage = MemoryStorage()
         val live = Game(Random(21), storage).apply { newRun(Squads.ZASTAVA) }
         live.enterNode(live.available.first())
+        live.signContract(null)
         val battle = live.battle!!
 
         // Играем несколько ходов и НЕ зовём save() руками — как будто процесс убили.

@@ -1,7 +1,6 @@
 package io.github.prostagma1.razlom.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,9 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -19,9 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.prostagma1.razlom.game.Ability
 import io.github.prostagma1.razlom.game.Combatant
 import io.github.prostagma1.razlom.game.Dice
@@ -30,12 +24,9 @@ import io.github.prostagma1.razlom.game.Status
 import io.github.prostagma1.razlom.game.Team
 import io.github.prostagma1.razlom.game.UnitType
 import io.github.prostagma1.razlom.ui.theme.Arcane
-import io.github.prostagma1.razlom.ui.theme.Blood
 import io.github.prostagma1.razlom.ui.theme.Bone
 import io.github.prostagma1.razlom.ui.theme.Ember
 import io.github.prostagma1.razlom.ui.theme.Frost
-import io.github.prostagma1.razlom.ui.theme.Ink
-import io.github.prostagma1.razlom.ui.theme.Moss
 import io.github.prostagma1.razlom.ui.theme.Steel
 
 /** Что показывать в карточке — одинаково для бойца в бою и для героя на карте. */
@@ -72,51 +63,42 @@ fun Hero.facts() = UnitFacts(
 /** Подробная карточка бойца: всё, что о нём стоит знать перед ходом. */
 @Composable
 fun UnitCard(facts: UnitFacts, onClose: (() -> Unit)? = null, modifier: Modifier = Modifier) {
-    val tint = if (facts.friendly) Moss else Blood
     Column(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(PanelShape)
             .background(MaterialTheme.colorScheme.surface)
-            .padding(12.dp),
+            .padding(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(tint, facts.type.glyph)
+            Token(facts.type.glyph, facts.friendly, 42.dp)
             Spacer(Modifier.size(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(facts.type.name, style = MaterialTheme.typography.titleSmall, color = Bone)
+                Text(facts.type.name, style = MaterialTheme.typography.titleLarge, color = Bone)
                 Text(
                     "${facts.hp}/${facts.maxHp} HP" +
-                        if (facts.shield > 0) " · щит ${facts.shield}" else "",
+                        if (facts.shield > 0) ", щит ${facts.shield}" else "",
                     style = MaterialTheme.typography.labelMedium,
                     color = if (facts.shield > 0) Frost else Steel,
                 )
             }
             if (onClose != null) {
-                TextButton(onClick = onClose) { Text("×", color = Steel) }
+                TextButton(onClick = onClose) { Text("Закрыть", color = Steel) }
             }
         }
 
-        LinearProgressIndicator(
-            progress = { (facts.hp.toFloat() / facts.maxHp).coerceIn(0f, 1f) },
-            color = tint,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp),
-        )
+        HealthBar(facts.hp, facts.maxHp, Modifier.padding(top = 10.dp, bottom = 12.dp), facts.friendly)
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Stat("Урон", "${facts.damage}")
-            Stat("Дальность", "${facts.type.range}")
-            Stat("Ход", "${facts.type.move}")
-            Stat("Обзор", "${facts.type.vision}")
-            Stat("Скорость", "${facts.type.speed}")
+        Row(Modifier.fillMaxWidth()) {
+            Figure("${facts.damage.min}–${facts.damage.max}", "урон", Modifier.weight(1f))
+            Figure("${facts.type.range}", "дальность", Modifier.weight(1f))
+            Figure("${facts.type.move}", "ход", Modifier.weight(1f))
+            Figure("${facts.type.vision}", "обзор", Modifier.weight(1f))
+            Figure("${facts.type.speed}", "скорость", Modifier.weight(1f))
         }
 
         Text(
-            "Кости: здоровье ${facts.type.hp}, урон ${facts.damage} · " +
-                "удар бьёт от ${facts.damage.min} до ${facts.damage.max}",
+            "Кости: здоровье ${facts.type.hp}, урон ${facts.damage}",
             style = MaterialTheme.typography.labelSmall,
             color = Steel,
             modifier = Modifier.padding(top = 6.dp),
@@ -155,27 +137,6 @@ fun UnitCard(facts: UnitFacts, onClose: (() -> Unit)? = null, modifier: Modifier
                 color = Ember,
             )
         }
-    }
-}
-
-@Composable
-private fun Box(color: androidx.compose.ui.graphics.Color, glyph: String) {
-    androidx.compose.foundation.layout.Box(
-        Modifier
-            .size(36.dp)
-            .clip(CircleShape)
-            .background(color),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(glyph, color = Ink, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-    }
-}
-
-@Composable
-private fun Stat(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = MaterialTheme.typography.titleSmall, color = Bone)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Steel, fontSize = 9.sp)
     }
 }
 

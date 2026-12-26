@@ -1,5 +1,6 @@
 package io.github.prostagma1.razlom.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -16,7 +17,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.PaddingValues
 import io.github.prostagma1.razlom.ui.theme.Gold
 import io.github.prostagma1.razlom.ui.theme.InkLine
 import androidx.compose.foundation.layout.BoxScope
@@ -45,27 +45,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import io.github.prostagma1.razlom.ui.theme.Display
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedback
@@ -77,17 +74,12 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.prostagma1.razlom.game.Ability
 import io.github.prostagma1.razlom.game.BattleState
 import io.github.prostagma1.razlom.game.Combatant
-import io.github.prostagma1.razlom.game.Game
-import io.github.prostagma1.razlom.game.Intuition
+import io.github.prostagma1.razlom.game.Contract
 import io.github.prostagma1.razlom.game.Outcome
 import io.github.prostagma1.razlom.game.Pos
-import io.github.prostagma1.razlom.game.Prediction
-import io.github.prostagma1.razlom.game.Relic
-import io.github.prostagma1.razlom.game.RiskStats
 import io.github.prostagma1.razlom.game.SkillTarget
 import io.github.prostagma1.razlom.game.Status
 import io.github.prostagma1.razlom.game.Team
@@ -109,20 +101,24 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 @Composable
-fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
+fun BattleScreen(battle: BattleState, contract: Contract?, last: Boolean, onFinished: () -> Unit) {
     val measurer = rememberTextMeasurer()
     val haptics = LocalHapticFeedback.current
     val sounds = LocalSounds.current
 
     // Звук следует за броском, а не за нажатием: врага тоже слышно.
-    val lastSeq = battle.lastRoll?.seq ?: 0
-    LaunchedEffect(lastSeq) {
+    LaunchedEffect(battle.lastRoll?.seq) {
         val roll = battle.lastRoll ?: return@LaunchedEffect
         sounds.play(if (roll.crit) Sound.CRIT else if (roll.healing) Sound.HEAL else Sound.HIT)
     }
     LaunchedEffect(battle.outcome) {
         battle.outcome?.let { sounds.play(if (it == Outcome.VICTORY) Sound.WIN else Sound.LOSE) }
     }
+    val dealBroken = contract?.broken(battle) == true
+    LaunchedEffect(dealBroken) {
+        if (dealBroken && battle.outcome == null) sounds.play(Sound.WRONG)
+    }
+    val marked = remember(battle, contract) { markedFoe(listOfNotNull(contract)) }
 
     val anims = remember(battle) { mutableMapOf<Int, UnitAnim>() }
     battle.units.forEach { anims.getOrPut(it.id) { UnitAnim(it.pos) } }
@@ -147,32 +143,16 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
     var inspected by remember(battle) { mutableStateOf<Int?>(null) }
     var skillMode by remember(battle) { mutableStateOf(false) }
     var selected by remember(battle) { mutableStateOf<Int?>(null) }
+    // Кого нажали коротко: о нём рассказывает нижняя панель, поле остаётся открытым.
+    var peek by remember(battle) { mutableStateOf<Int?>(null) }
+    var ground by remember(battle) { mutableStateOf<Terrain?>(null) }
+    fun clearFocus() {
+        inspected = null
+        selected = null
+        peek = null
+        ground = null
+    }
     var showLog by remember(battle) { mutableStateOf(false) }
-
-    // Удар, перед которым игрок оценивает риск, и сколько раз его уже спросили.
-    var pending by remember(battle) { mutableStateOf<PendingStrike?>(null) }
-    var askedInBattle by remember(battle) { mutableIntStateOf(0) }
-    // По кому на этом ходу уже смотрели расчёт: спрашивать подсмотренное незачем.
-    val peeked = remember(battle, battle.turnCount) { mutableSetOf<Int>() }
-
-    fun strike(target: Combatant, withSkill: Boolean) {
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        if (withSkill) battle.useSkill(target) else battle.act(target)
-    }
-
-    /** Бьёт сразу или сначала спрашивает прогноз, если исход и правда неясен. */
-    fun aim(target: Combatant, withSkill: Boolean) {
-        val forecast = battle.forecast(target, withSkill)
-        val ask = game.profile.askRisk && askedInBattle < Intuition.PER_BATTLE &&
-            target.team == Team.ENEMY && target.id !in peeked &&
-            forecast != null && Intuition.worthAsking(forecast)
-        if (ask && forecast != null) {
-            askedInBattle++
-            pending = PendingStrike(target, withSkill, forecast)
-        } else {
-            strike(target, withSkill)
-        }
-    }
 
     // Разведка: в начале боя поле открыто, потом опускается туман.
     var scouting by remember(battle) { mutableStateOf(true) }
@@ -190,6 +170,8 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
     LaunchedEffect(active?.id, battle.round) {
         skillMode = false
         selected = null
+        peek = null
+        ground = null
     }
 
     // Враги ходят сами, с паузой, чтобы было видно, что происходит.
@@ -218,6 +200,28 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
         emptySet()
     }
 
+    // Сколько снимет удар, видно прямо на полоске цели — без долгого нажатия.
+    val previews = remember(active?.id, playerTurn, skillMode, targets, skillCells, battle.fxSeq) {
+        val aims = if (skillMode) skillAims else battle.units.filter { it.alive && it.pos in targets }
+        aims.mapNotNull { u -> battle.forecast(u, withSkill = skillMode)?.let { u.id to it } }.toMap()
+    }
+    // Куда выбранный враг достанет за ход.
+    val threat = battle.units
+        .firstOrNull { (it.id == peek || it.id == inspected) && it.alive && it.team == Team.ENEMY && seen(it.pos) }
+        ?.let { battle.threat(it) }
+        .orEmpty()
+    val fog = List(battle.width * battle.height) { i ->
+        val hidden = !seen(Pos(i % battle.width, i / battle.width))
+        animateFloatAsState(if (hidden) 1f else 0f, tween(420), label = "fog")
+    }
+
+    // «Назад» сперва закрывает то, что открыто поверх боя, и только потом зовёт выйти.
+    BackHandler(showLog || skillMode || inspected != null || selected != null || peek != null) {
+        showLog = false
+        skillMode = false
+        clearFocus()
+    }
+
     val pulse by rememberInfiniteTransition(label = "pulse").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -226,23 +230,21 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
     )
 
     Column(Modifier.fillMaxSize()) {
-        TurnBar(battle, game.runRisk)
-        TurnOrderStrip(battle)
+        TurnBar(battle)
+        contract?.let { ContractStrip(it, battle) }
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(
-                    Brush.verticalGradient(listOf(Color(0xFF161B24), Color(0xFF0D1015))),
-                ),
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .clip(PanelShape)
+                .background(Field.fog),
         ) {
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(active?.id, battle.movesLeft, battle.outcome, skillMode) {
+                    .pointerInput(active?.id, battle.movesLeft, battle.outcome, skillMode, visible) {
                         // Клетка под пальцем, или null — если ткнули мимо доски.
                         fun cellAt(tap: Offset): Pos? {
                             val cell = minOf(
@@ -261,13 +263,16 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
                             return Pos(gx, gy)
                         }
 
+                        // Врага в тумане нажатием не нащупать.
+                        fun unitAt(p: Pos) = battle.unitAt(p)?.takeIf { it.team == Team.PLAYER || seen(it.pos) }
+
                         detectTapGestures(
                             // Долгий тап ничего не тратит: показывает расчёт и карточку.
                             onLongPress = { tap ->
-                                val unit = cellAt(tap)?.let { battle.unitAt(it) }
+                                val unit = cellAt(tap)?.let { unitAt(it) }
                                 if (unit == null) {
-                                    inspected = null
-                                    selected = null
+                                    clearFocus()
+                                    ground = cellAt(tap)?.let { battle.terrain[it] }
                                     return@detectTapGestures
                                 }
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -280,42 +285,46 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
                                     }
                                     )
                                 selected = if (aimable) unit.id else null
-                                if (aimable) peeked += unit.id
                             },
                             onTap = { tap ->
                                 val p = cellAt(tap) ?: return@detectTapGestures
-                                val unit = battle.unitAt(p)
+                                val unit = unitAt(p)
                                 when {
-                                    battle.outcome != null || !playerTurn -> inspected = unit?.id
+                                    battle.outcome != null || !playerTurn -> {
+                                        clearFocus()
+                                        peek = unit?.id
+                                    }
 
                                     skillMode -> {
                                         val aim = skillAims.firstOrNull { it.pos == p }
-                                        if (aim != null) aim(aim, withSkill = true)
+                                        if (aim != null) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            battle.useSkill(aim)
+                                        }
                                         skillMode = false
                                         selected = null
                                     }
 
                                     unit != null && battle.canTarget(active, unit) -> {
-                                        inspected = null
-                                        selected = null
-                                        aim(unit, withSkill = false)
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        clearFocus()
+                                        battle.act(unit)
                                     }
 
                                     unit != null -> {
-                                        inspected = unit.id
-                                        selected = null
+                                        clearFocus()
+                                        peek = unit.id
                                     }
 
                                     p in reachable -> {
-                                        inspected = null
-                                        selected = null
+                                        clearFocus()
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         battle.moveActiveTo(p)
                                     }
 
                                     else -> {
-                                        inspected = null
-                                        selected = null
+                                        clearFocus()
+                                        ground = battle.terrain[p]
                                     }
                                 }
                             },
@@ -332,68 +341,21 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
                     for (x in 0 until battle.width) {
                         val p = Pos(x, y)
                         val tl = cellTopLeft(p)
-                        val ground = if ((x + y) % 2 == 0) Field.cell else Field.cellAlt
-                        drawRect(ground, tl, Size(cell, cell))
-
-                        when (battle.terrain[p]) {
-                            Terrain.ROCK -> {
-                                drawRect(Field.rock, tl, Size(cell, cell))
-                                drawCircle(
-                                    Field.rockTop,
-                                    radius = cell * 0.28f,
-                                    center = Offset(tl.x + cell * 0.5f, tl.y + cell * 0.45f),
-                                )
-                            }
-
-                            Terrain.TREE -> {
-                                drawCircle(
-                                    Field.tree,
-                                    radius = cell * 0.42f,
-                                    center = Offset(tl.x + cell * 0.5f, tl.y + cell * 0.5f),
-                                )
-                                drawCircle(
-                                    Field.treeTop,
-                                    radius = cell * 0.26f,
-                                    center = Offset(tl.x + cell * 0.42f, tl.y + cell * 0.42f),
-                                )
-                            }
-
-                            Terrain.BRAMBLE -> {
-                                drawRect(Field.bramble, tl, Size(cell, cell))
-                                repeat(3) { i ->
-                                    val off = cell * (0.25f + 0.25f * i)
-                                    drawLine(
-                                        Field.brambleLine,
-                                        start = Offset(tl.x + off, tl.y + cell * 0.15f),
-                                        end = Offset(tl.x + off - cell * 0.18f, tl.y + cell * 0.85f),
-                                        strokeWidth = 2f,
-                                    )
-                                }
-                            }
-
-                            null -> Unit
-                        }
-
-                        if (p in skillCells) {
-                            drawRect(Field.skill.copy(alpha = 0.5f + 0.35f * pulse), tl, Size(cell, cell))
-                            drawRect(Arcane.copy(alpha = 0.5f + 0.5f * pulse), tl, Size(cell, cell), style = Stroke(3f))
-                        } else if (p in targets) {
-                            // Цель лечения — свой, красить его как врага нельзя.
-                            val mark = if (healer) Moss else Blood
-                            val fill = if (healer) Moss.copy(alpha = 0.18f + 0.2f * pulse) else Field.threat.copy(alpha = 0.45f + 0.4f * pulse)
-                            drawRect(fill, tl, Size(cell, cell))
-                            drawRect(mark.copy(alpha = 0.5f + 0.5f * pulse), tl, Size(cell, cell), style = Stroke(3f))
-                        } else if (p in reachable) {
-                            drawRect(Field.reachable.copy(alpha = 0.5f + 0.25f * pulse), tl, Size(cell, cell))
-                        }
-                        drawRect(Field.grid.copy(alpha = 0.6f), tl, Size(cell, cell), style = Stroke(1f))
+                        drawTile(p, tl, cell)
+                        if (p in threat) fillTile(tl, cell, Field.threat.copy(alpha = 0.55f))
+                        if (p in reachable) fillTile(tl, cell, Field.reachable.copy(alpha = 0.6f))
+                        battle.terrain[p]?.let { drawTerrain(it, p, tl, cell) }
+                        if (p in skillCells) fillTile(tl, cell, Field.skill.copy(alpha = 0.75f))
                     }
+                }
+                if (reachable.isNotEmpty()) {
+                    drawEdge(reachable.keys, cell, ::cellTopLeft, Frost.copy(alpha = 0.75f), cell * 0.03f)
                 }
 
                 // Точки на доступных клетках — куда можно шагнуть.
                 reachable.keys.forEach { p ->
                     drawCircle(
-                        Steel.copy(alpha = 0.35f + 0.25f * pulse),
+                        Bone.copy(alpha = 0.45f + 0.25f * pulse),
                         radius = cell * 0.07f,
                         center = centerOf(Offset(p.x.toFloat(), p.y.toFloat())),
                     )
@@ -410,13 +372,7 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
                     val tinted = lerp(body, Color.White, anim.flash.value)
                     val radius = cell * 0.36f * anim.punch.value * (0.6f + 0.4f * alpha)
 
-                    // Тень под фигурой, чтобы читалась глубина.
-                    drawCircle(
-                        Color.Black.copy(alpha = 0.35f * alpha),
-                        radius = radius,
-                        center = c + Offset(0f, cell * 0.06f),
-                    )
-                    drawCircle(tinted.copy(alpha = alpha), radius = radius, center = c)
+                    drawPiece(unit.team == Team.PLAYER, tinted, radius, c, alpha)
 
                     if (unit.id == active?.id && battle.outcome == null) {
                         drawCircle(
@@ -442,36 +398,75 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
                             style = Stroke(3f),
                         )
                     }
-                    if (unit.id == inspected) {
+                    if (unit.id == inspected || unit.id == peek) {
                         drawCircle(Bone.copy(alpha = 0.8f * alpha), radius = radius + cell * 0.13f, center = c, style = Stroke(2f))
                     }
 
                     val glyph = measurer.measure(
                         unit.type.glyph,
-                        TextStyle(color = Ink.copy(alpha = alpha), fontSize = (cell * 0.30f).toSp(), fontWeight = FontWeight.Bold),
+                        TextStyle(
+                            color = Ink.copy(alpha = alpha),
+                            fontFamily = Display,
+                            fontSize = (cell * 0.38f).toSp(),
+                            fontWeight = FontWeight.Bold,
+                        ),
                     )
                     drawText(
                         glyph,
-                        topLeft = Offset(c.x - glyph.size.width / 2f, c.y - glyph.size.height / 2f),
+                        topLeft = Offset(c.x - glyph.size.width / 2f, c.y - glyph.size.height / 2f - cell * 0.05f),
                         color = Color.Unspecified,
                     )
+
+                    if (unit.shield > 0) {
+                        val at = Offset(c.x - cell * 0.34f, c.y - cell * 0.3f)
+                        drawCircle(Frost.copy(alpha = alpha), cell * 0.14f, at)
+                        val value = measurer.measure(
+                            "${unit.shield}",
+                            TextStyle(
+                                color = Ink,
+                                fontFamily = Display,
+                                fontSize = (cell * 0.18f).toSp(),
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        )
+                        drawText(
+                            value,
+                            topLeft = at - Offset(value.size.width / 2f, value.size.height / 2f),
+                            alpha = alpha,
+                        )
+                    }
+
+                    // Метка контракта: кого надо убить первым.
+                    if (unit.id == marked) {
+                        val star = measurer.measure(
+                            "★",
+                            TextStyle(color = Gold, fontSize = (cell * 0.3f).toSp()),
+                        )
+                        drawText(
+                            star,
+                            topLeft = Offset(c.x + cell * 0.16f, c.y - cell * 0.5f),
+                            alpha = alpha,
+                        )
+                    }
 
                     // Значки статусов над фигурой.
                     val marks = Status.entries.filter { unit.has(it) }
                     marks.forEachIndexed { i, status ->
+                        val at = Offset(c.x + (i - (marks.size - 1) / 2f) * cell * 0.28f, c.y - cell * 0.36f)
+                        drawCircle(Ink.copy(alpha = 0.92f * alpha), cell * 0.14f, at)
                         val mark = measurer.measure(
                             status.glyph,
                             TextStyle(
                                 color = if (status == Status.POISON) Moss else Arcane,
-                                fontSize = (cell * 0.26f).toSp(),
+                                fontSize = (cell * 0.18f).toSp(),
                                 fontWeight = FontWeight.Bold,
                             ),
                         )
                         drawText(
                             mark,
                             topLeft = Offset(
-                                c.x - mark.size.width / 2f + (i - (marks.size - 1) / 2f) * cell * 0.26f,
-                                c.y - cell * 0.52f,
+                                at.x - mark.size.width / 2f,
+                                at.y - mark.size.height / 2f,
                             ),
                             alpha = alpha,
                         )
@@ -480,10 +475,16 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
                     // Полоска здоровья с числом и «тающим» хвостом недавнего урона.
                     // Здоровье выбрасывается костями, так что одной доли мало — нужно число.
                     val barW = cell * 0.8f
-                    val barH = cell * 0.2f
+                    val barH = cell * 0.23f
                     val barTl = Offset(c.x - barW / 2f, c.y + cell * 0.26f)
                     val ratio = (unit.hp.toFloat() / unit.maxHp).coerceIn(0f, 1f)
-                    drawRect(Ink.copy(alpha = 0.85f * alpha), barTl, Size(barW, barH))
+                    val round = CornerRadius(barH * 0.35f)
+                    drawRoundRect(
+                        Ink.copy(alpha = 0.95f * alpha),
+                        barTl - Offset(2f, 2f),
+                        Size(barW + 4f, barH + 4f),
+                        round,
+                    )
                     if (anim.popupValue < 0 && anim.popup.value < 1f) {
                         val before = ((unit.hp - anim.popupValue).toFloat() / unit.maxHp).coerceIn(0f, 1f)
                         drawRect(
@@ -492,7 +493,33 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
                             Size(barW * (before - ratio), barH),
                         )
                     }
-                    drawRect(tinted.copy(alpha = alpha), barTl, Size(barW * ratio, barH))
+                    drawRoundRect(
+                        lerp(tinted, Ink, 0.45f).copy(alpha = alpha),
+                        barTl,
+                        Size(barW * ratio, barH),
+                        round,
+                    )
+                    previews[unit.id]?.takeIf { it.dice != "—" }?.let { f ->
+                        // Плотная часть уйдёт наверняка, прозрачная — если повезёт с костями.
+                        fun part(from: Int, to: Int, strength: Float) {
+                            val a = (from.toFloat() / unit.maxHp).coerceIn(0f, 1f)
+                            val b = (to.toFloat() / unit.maxHp).coerceIn(0f, 1f)
+                            if (b > a) {
+                                drawRect(
+                                    (if (f.healing) Moss else Gold).copy(alpha = strength * (0.55f + 0.45f * pulse)),
+                                    barTl + Offset(barW * a, 0f),
+                                    Size(barW * (b - a), barH),
+                                )
+                            }
+                        }
+                        if (f.healing) {
+                            part(unit.hp, unit.hp + f.plainMin, 0.9f)
+                            part(unit.hp + f.plainMin, unit.hp + f.plainMax, 0.45f)
+                        } else {
+                            part(unit.hp - f.plainMin, unit.hp, 0.75f)
+                            part(unit.hp - f.plainMax, unit.hp - f.plainMin, 0.35f)
+                        }
+                    }
                     val hpText = measurer.measure(
                         "${unit.hp}",
                         TextStyle(
@@ -519,11 +546,12 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
                             text,
                             TextStyle(
                                 color = when {
-                                    anim.popupCrit -> Ember
+                                    anim.popupCrit -> Gold
                                     anim.popupValue > 0 -> Moss
                                     else -> Blood
                                 },
-                                fontSize = (cell * if (anim.popupCrit) 0.42f else 0.28f).toSp(),
+                                fontFamily = Display,
+                                fontSize = (cell * if (anim.popupCrit) 0.5f else 0.36f).toSp(),
                                 fontWeight = FontWeight.Bold,
                             ),
                         )
@@ -538,35 +566,18 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
                     }
                 }
 
-                // Туман поверх всего: скрытые клетки гаснут вместе с тем, что на них.
-                visible?.let { seenCells ->
-                    for (y in 0 until battle.height) {
-                        for (x in 0 until battle.width) {
-                            val p = Pos(x, y)
-                            if (p !in seenCells) {
-                                drawRect(Field.fog.copy(alpha = 0.9f), cellTopLeft(p), Size(cell, cell))
-                            }
-                        }
-                    }
+                // Туман поверх всего: скрытые плитки переворачиваются вместе с тем, что на них.
+                fog.forEachIndexed { i, level ->
+                    drawFog(cellTopLeft(Pos(i % battle.width, i / battle.width)), cell, level.value)
                 }
-            }
 
-            androidx.compose.animation.AnimatedVisibility(
-                visible = scouting,
-                enter = fadeIn(tween(200)),
-                exit = fadeOut(tween(600)),
-                modifier = Modifier.align(Alignment.TopCenter),
-            ) {
-                Text(
-                    "Разведка: запоминайте поле",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Ember,
-                    modifier = Modifier
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Ink.copy(alpha = 0.8f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                drawEdge(threat, cell, ::cellTopLeft, Blood, cell * 0.03f)
+
+                // Прицел последним: его не должно закрывать ничем.
+                val aimColor = if (skillMode) Arcane else if (healer) Moss else Blood
+                (skillCells + targets).forEach { p ->
+                    drawAim(cellTopLeft(p), cell, aimColor, pulse)
+                }
             }
 
             DetailOverlay(
@@ -577,8 +588,7 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
                 inspected = battle.units.firstOrNull { it.id == inspected },
                 showLog = showLog,
                 onClearInspect = {
-                    inspected = null
-                    selected = null
+                    clearFocus()
                 },
                 onAttack = { target ->
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -598,6 +608,11 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
             battle = battle,
             playerTurn = playerTurn,
             skillMode = skillMode,
+            peek = battle.units.firstOrNull { it.id == peek && it.alive },
+            note = when {
+                scouting -> "Запомните поле: скоро опустится туман"
+                else -> ground?.let(::terrainNote)
+            },
             showLog = showLog,
             onToggleLog = { showLog = !showLog },
             onUndo = {
@@ -618,55 +633,58 @@ fun BattleScreen(game: Game, battle: BattleState, onFinished: () -> Unit) {
         )
     }
 
-    pending?.let { waiting ->
-        RiskDialog(
-            strike = waiting,
-            rerollOnes = Relic.LUCKY_BONES in battle.relics,
-            critMultiplier = if (Relic.JAGGED in battle.relics) 3 else 2,
-            onPredict = { guess, seconds ->
-                game.predict(waiting.forecast.lethalChance, guess, seconds)
-            },
-            onStrike = { prediction ->
-                pending = null
-                strike(waiting.target, waiting.withSkill)
-                if (prediction != null) battle.log += lesson(prediction, killed = !waiting.target.alive)
-            },
-        )
-    }
-
-    battle.outcome?.let { outcome ->
-        val won = outcome == Outcome.VICTORY
-        AlertDialog(
-            onDismissRequest = {},
-            containerColor = InkRaised,
-            title = { Text(if (won) "Поле за нами" else "Отряд разбит", color = if (won) Ember else Blood) },
-            text = {
-                Text(
-                    if (won) {
-                        buildString {
-                            append("Раунд ${battle.round}. Раненые доберутся до привала.")
-                            if (battle.playerCrits > 0) append("\nКритов за бой: ${battle.playerCrits}.")
-                        }
-                    } else {
-                        "Забег окончен."
-                    },
-                )
-            },
-            confirmButton = { TextButton(onClick = onFinished) { Text("Дальше") } },
-        )
-    }
+    battle.outcome?.let { OutcomeDialog(battle, it == Outcome.VICTORY, contract, last, onFinished) }
 }
 
-/** Главный урок игры: хорошая оценка и удачный исход — не одно и то же. */
-private fun lesson(p: Prediction, killed: Boolean): String {
-    val chance = "🎯 Шанс был ${percent(p.chance)}"
-    val likely = p.chance >= 0.5
-    return when {
-        killed && likely -> "$chance — цель пала, как и ожидалось"
-        killed -> "$chance — цель пала: повезло, но рассчитывать на это нельзя"
-        likely -> "$chance — цель устояла: верный расчёт не обещает исход"
-        else -> "$chance — цель устояла, как и ожидалось"
-    }
+private fun terrainNote(kind: Terrain) = when (kind) {
+    Terrain.ROCK -> "Камень: не пройти и не увидеть, что за ним"
+    Terrain.TREE -> "Дерево: шаг стоит два, за ним не видно"
+    Terrain.BRAMBLE -> "Бурелом: шаг стоит два, видно насквозь"
+}
+
+/** Конец боя: исход и каждое условие контракта с отметкой. */
+@Composable
+private fun OutcomeDialog(battle: BattleState, won: Boolean, contract: Contract?, last: Boolean, onFinished: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = {},
+        containerColor = InkRaised,
+        shape = PanelShape,
+        title = {
+            Text(
+                if (won) "Победа" else "Отряд разбит",
+                style = MaterialTheme.typography.headlineSmall,
+                color = if (won) Bone else Blood,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    if (won) "Раундов: ${battle.round}, критов: ${battle.playerCrits}" else "Забег окончен",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Steel,
+                )
+                contract?.let {
+                    Text(
+                        if (it.fulfilled(battle)) "Контракт выполнен" else "Контракт сорван",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (it.fulfilled(battle)) Moss else Blood,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    it.goals.forEach { goal ->
+                        val met = won && goal.met(battle)
+                        Text(
+                            (if (met) "✓  " else "✗  ") + goal.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (met) Bone else Steel,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            MainButton(if (won && !last) "К добыче" else "К итогам", Modifier.fillMaxWidth(), onClick = onFinished)
+        },
+    )
 }
 
 /** Держит анимации одного бойца в согласии с игровой моделью. */
@@ -715,66 +733,49 @@ private fun UnitAnimator(
     }
 }
 
+/** Раунд и очередь ходов одной строкой: первым стоит тот, кто ходит сейчас. */
 @Composable
-private fun TurnBar(battle: BattleState, risk: RiskStats) {
+private fun TurnBar(battle: BattleState) {
+    val order = battle.turnOrder
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .height(54.dp)
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Раунд ${battle.round}", style = MaterialTheme.typography.titleSmall, color = Steel)
-        Text(
-            "🎯 ${risk.points}" + if (risk.streak > 1) " · серия ${risk.streak} 🔥" else "",
-            style = MaterialTheme.typography.labelLarge,
-            color = Gold,
-        )
-        val alive = battle.units.count { it.team == Team.ENEMY && it.alive }
-        Text(
-            "Врагов: $alive",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.error,
-        )
-    }
-}
-
-/** Очередь ходов: кто сейчас и кто следом. */
-@Composable
-private fun TurnOrderStrip(battle: BattleState) {
-    val order = battle.turnOrder
-    LazyRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        items(order, key = { it.id }) { unit ->
-            val isActive = unit.id == order.firstOrNull()?.id
-            val tint by animateColorAsState(
-                targetValue = when {
-                    isActive -> Ember
-                    unit.team == Team.PLAYER -> Moss.copy(alpha = 0.55f)
-                    else -> Blood.copy(alpha = 0.55f)
-                },
-                animationSpec = tween(260),
-                label = "chip",
-            )
-            Box(
-                modifier = Modifier
-                    .animateItem()
-                    .scale(if (isActive) 1f else 0.82f)
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(tint),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
+        Text("Раунд ${battle.round}", style = MaterialTheme.typography.titleMedium, color = Bone)
+        LazyRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items(order, key = { it.id }) { unit ->
+                val isActive = unit.id == order.firstOrNull()?.id
+                val friendly = unit.team == Team.PLAYER
+                val side = if (friendly) Moss else Blood
+                val tint by animateColorAsState(
+                    if (isActive) side else lerp(side, Ink, 0.45f),
+                    tween(260),
+                    label = "chip",
+                )
+                Token(
                     unit.type.glyph,
-                    color = Ink,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
+                    friendly,
+                    size = if (isActive) 36.dp else 28.dp,
+                    color = tint,
+                    modifier = Modifier
+                        .animateItem()
+                        .then(
+                            if (isActive) {
+                                Modifier
+                                    .border(2.dp, Ember, if (friendly) CircleShape else FoeShape)
+                                    .padding(3.dp)
+                            } else {
+                                Modifier
+                            },
+                        ),
                 )
             }
         }
@@ -791,6 +792,8 @@ private fun ActionPanel(
     battle: BattleState,
     playerTurn: Boolean,
     skillMode: Boolean,
+    peek: Combatant?,
+    note: String?,
     showLog: Boolean,
     onToggleLog: () -> Unit,
     onUndo: () -> Unit,
@@ -802,41 +805,38 @@ private fun ActionPanel(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
-        AnimatedContent(
-            targetState = active?.id to playerTurn,
-            transitionSpec = {
-                (fadeIn(tween(220)) + slideInVertically { it / 4 }) togetherWith fadeOut(tween(140))
-            },
-            label = "active",
-        ) { (_, isPlayer) ->
-            val unit = battle.active
-            Column {
-                Text(
-                    when {
-                        unit == null -> "…"
-                        isPlayer -> "Ходит: ${unit.type.name}"
-                        else -> "Ход врага: ${unit.type.name}"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (isPlayer) Ember else Blood,
-                    maxLines = 1,
-                )
-                // Одна строка: подробности — в карточке по долгому нажатию.
-                Text(
-                    if (unit == null) {
-                        ""
-                    } else {
-                        buildString {
-                            append("HP ${unit.hp}/${unit.maxHp} · ⚔${unit.damage}")
-                            if (unit.shield > 0) append(" · щит ${unit.shield}")
-                            if (isPlayer) append(" · шагов ${battle.movesLeft}")
-                        }
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Steel,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        val acts = playerTurn && battle.outcome == null
+        val canHit = acts && active != null && battle.units.any { battle.canTarget(active, it) }
+        val canStep = acts && battle.reachable().isNotEmpty()
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(44.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Обычно здесь тот, кто ходит, а после нажатия на бойца — он.
+            (peek ?: active)?.let { unit ->
+                val friendly = unit.team == Team.PLAYER
+                Token(unit.type.glyph, friendly, 40.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (peek == null && !friendly) "${unit.type.name}, ход врага" else unit.type.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Bone,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    HealthBar(unit.hp, unit.maxHp, Modifier.padding(top = 4.dp), friendly)
+                }
+                Figure("${unit.hp}", if (unit.shield > 0) "HP, щит ${unit.shield}" else "HP")
+                Figure("${unit.damage.min}–${unit.damage.max}", if (healerOf(unit)) "лечение" else "урон")
+                if (peek != null) {
+                    Figure("${unit.type.range}", "дальность")
+                } else if (friendly) {
+                    Figure("${battle.movesLeft}", "шагов")
+                }
             }
         }
 
@@ -848,12 +848,18 @@ private fun ActionPanel(
         Text(
             when {
                 battle.outcome != null -> ""
-                !playerTurn -> "Враг ходит…"
+                note != null -> note
+                peek != null && peek.team == Team.ENEMY -> "Красным — куда достанет за ход. Удержите — всё о бойце"
+                peek != null -> "Удержите бойца, чтобы увидеть всё о нём"
+                !playerTurn -> "Ждите своего хода"
                 skillMode -> active?.skill?.description.orEmpty()
-                else -> "Тап — шаг или удар · удержите бойца — расчёт и карточка"
+                canHit && healerOf(active) -> "Нажмите на раненого, чтобы вылечить"
+                canHit -> "Нажмите на врага, чтобы ударить, удержите — увидите расчёт"
+                canStep -> "Выберите клетку, куда шагнуть"
+                else -> "Идти и бить некуда, завершите ход"
             },
-            style = MaterialTheme.typography.labelSmall,
-            color = if (skillMode && playerTurn) Arcane else Steel.copy(alpha = 0.8f),
+            style = MaterialTheme.typography.labelMedium,
+            color = if (note != null) Bone else if (skillMode && playerTurn) Arcane else Steel,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
@@ -862,59 +868,42 @@ private fun ActionPanel(
         )
 
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val skill = active?.skill
-            if (skill != null) {
-                Button(
-                    onClick = onSkill,
-                    enabled = playerTurn && battle.outcome == null && active.skillReady &&
-                        (skill.target == SkillTarget.SELF || battle.skillTargets().isNotEmpty()),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (skillMode) Arcane else MaterialTheme.colorScheme.primary,
-                        contentColor = Ink,
-                    ),
-                ) {
-                    Text(
-                        when {
-                            !active.skillReady -> "${skill.name} · ${active.cooldown}"
-                            skillMode -> "Отмена"
-                            else -> skill.name
-                        },
-                        maxLines = 1,
-                    )
-                }
-            }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Пока ходит враг, кнопка стоит на месте пустой: раскладка не прыгает.
+            val skill = active?.skill?.takeIf { playerTurn }
+            val ready = acts && skill != null && active.skillReady &&
+                (skill.target == SkillTarget.SELF || battle.skillTargets().isNotEmpty())
+            MainButton(
+                text = when {
+                    skill == null -> "Способность"
+                    !active.skillReady -> "${skill.name}: через ${active.cooldown}"
+                    skillMode -> "Отмена"
+                    else -> skill.name
+                },
+                modifier = Modifier.weight(1f),
+                enabled = ready,
+                color = Arcane,
+                onClick = onSkill,
+            )
             if (playerTurn && battle.canUndoMove) {
-                Button(
-                    onClick = onUndo,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = Bone,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                ) {
-                    // В этом шрифте стрелка отмены мелкая — без размера она теряется в кнопке.
-                    Text("↶", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                }
+                QuietButton("Вернуть", Modifier.weight(0.7f), onClick = onUndo)
             }
-            Button(
-                onClick = { battle.endTurn() },
-                enabled = playerTurn && battle.outcome == null,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = Bone,
-                ),
-            ) { Text("Конец хода", maxLines = 1) }
+            // Янтарной кнопка становится, только когда больше делать нечего.
+            if (acts && !canHit && !canStep && !ready) {
+                MainButton("Конец хода", Modifier.weight(1f)) { battle.endTurn() }
+            } else {
+                QuietButton("Конец хода", Modifier.weight(1f), enabled = acts) { battle.endTurn() }
+            }
         }
 
         // Последняя строка журнала, по нажатию — весь журнал поверх поля.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onToggleLog)
-                .padding(vertical = 4.dp),
+                .padding(top = 4.dp)
+                .heightIn(min = 40.dp)
+                .clip(PanelShape)
+                .clickable(onClick = onToggleLog),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -926,9 +915,10 @@ private fun ActionPanel(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                if (showLog) "журнал ▴" else "журнал ▾",
-                style = MaterialTheme.typography.labelSmall,
-                color = Ember,
+                if (showLog) "Скрыть журнал" else "Журнал",
+                style = MaterialTheme.typography.labelLarge,
+                color = Bone,
+                modifier = Modifier.padding(start = 12.dp),
             )
         }
     }
@@ -992,39 +982,38 @@ private fun ForecastRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(PanelShape)
             .background(InkRaised)
-            .border(1.dp, if (forecast.lethal) Ember else InkLine, RoundedCornerShape(12.dp))
+            .border(1.dp, if (forecast.lethal) Ember else InkLine, PanelShape)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
+            // Имя и здоровье цели уже на карточке выше, здесь — только исход удара.
             Text(
-                "${target.type.name} · ${target.hp}/${target.maxHp}",
-                style = MaterialTheme.typography.labelLarge,
-                color = Bone,
+                forecastTitle(forecast),
+                style = MaterialTheme.typography.titleMedium,
+                color = if (forecast.healing) Moss else Bone,
             )
-            Text(
-                forecastText(forecast, target.hp),
-                style = MaterialTheme.typography.labelMedium,
-                color = when {
-                    forecast.healing -> Moss
-                    forecast.lethal -> Ember
-                    else -> Steel
-                },
-                fontWeight = if (forecast.lethal) FontWeight.Bold else FontWeight.Normal,
-            )
+            val details = forecastDetails(forecast, target.hp)
+            if (details.isNotEmpty()) {
+                Text(
+                    details,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (forecast.lethal) Ember else Steel,
+                )
+            }
             if (forecast.critChance > 0.0 && forecast.dice != "—") {
                 Text(
-                    "💥 крит ${percent(forecast.critChance)} → " +
+                    "Крит ${percent(forecast.critChance)}: " +
                         (if (forecast.healing) "+" else "−") + forecast.critAmount,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Ember,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Gold,
                 )
             }
         }
         Spacer(Modifier.width(8.dp))
-        Button(onClick = onAttack, enabled = enabled) { Text(actionName, maxLines = 1) }
+        MainButton(actionName, enabled = enabled, onClick = onAttack)
     }
 }
 
@@ -1143,7 +1132,7 @@ private fun LogPanel(battle: BattleState) {
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = 170.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(PanelShape)
             .background(InkRaised.copy(alpha = 0.96f))
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
@@ -1169,37 +1158,29 @@ private fun LogPanel(battle: BattleState) {
     }
 }
 
-private fun forecastText(f: BattleState.Forecast, targetHp: Int): String = buildString {
-    fun span(a: Int, b: Int) = if (a == b) "$a" else "$a…$b"
+private fun span(a: Int, b: Int) = if (a == b) "$a" else "$a–$b"
 
-    if (f.dice == "—") {
-        append(f.extra.ifEmpty { "без броска" })
-        return@buildString
-    }
-    append("🎲 ${f.dice} · ")
-    if (f.healing) {
-        append("вылечит на ${span(f.plainMin, f.plainMax)}")
-        if (f.extra.isNotEmpty()) append(" · ${f.extra}")
-        return@buildString
-    }
-    if (f.absorbed > 0) append("щит съест до ${f.absorbed} · ")
+private fun forecastTitle(f: BattleState.Forecast): String = when {
+    f.dice == "—" -> f.extra.ifEmpty { "Без броска" }
+    f.healing -> "Вылечит ${span(f.plainMin, f.plainMax)} HP"
     // Разброс обычного удара; крит показан отдельной строкой.
-    append("−${span(f.plainMin, f.plainMax)} HP")
-    when {
-        f.lethal -> append(" · СМЕРТЕЛЬНО")
-        f.lethalChance > 0.0 -> append(" · убьёт с шансом ${percent(f.lethalChance)}")
-        else -> append(
-            " · останется ${span((targetHp - f.plainMax).coerceAtLeast(0), targetHp - f.plainMin)}",
-        )
-    }
-    if (f.splashMax > 0) append(" · соседям −${span(f.splashMin, f.splashMax)}")
-    if (f.extra.isNotEmpty()) append(" · ${f.extra}")
+    else -> "Снимет ${span(f.plainMin, f.plainMax)} HP"
 }
 
-private fun abilityHint(ability: Ability) = when (ability) {
-    Ability.HEAL -> "Лечит союзника вместо удара"
-    Ability.SPLASH -> "Задевает соседей цели"
-    Ability.FLANK -> "+50% урона, если рядом с целью свой"
-    Ability.PIERCE -> "Пробивает второго на линии"
-    Ability.NONE -> ""
+private fun forecastDetails(f: BattleState.Forecast, targetHp: Int): String {
+    if (f.dice == "—") return ""
+    return buildList {
+        if (!f.healing) {
+            when {
+                f.lethal -> add("убьёт наверняка")
+                f.lethalChance > 0.0 -> add("убьёт с шансом ${percent(f.lethalChance)}")
+                else -> add("останется ${span((targetHp - f.plainMax).coerceAtLeast(0), targetHp - f.plainMin)}")
+            }
+            if (f.absorbed > 0) add("щит съест до ${f.absorbed}")
+            if (f.splashMax > 0) add("соседям ${span(f.splashMin, f.splashMax)}")
+        }
+        if (f.extra.isNotEmpty()) add(f.extra)
+    }.joinToString(", ")
 }
+
+private fun healerOf(unit: Combatant?) = unit?.type?.ability == Ability.HEAL
